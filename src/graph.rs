@@ -3,7 +3,7 @@
 use crate::types::*;
 use petgraph::graph::{Graph, NodeIndex};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Node data stored in the petgraph graph.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +55,8 @@ impl KnowledgeGraph {
             }
         }
 
+        // Preserve distinct relationship kinds and directions between the same nodes.
+        let mut seen_edges = HashSet::new();
         // Add edges (skip dangling — edges to external/stdlib nodes)
         for ext in extractions {
             for edge in &ext.edges {
@@ -62,7 +64,7 @@ impl KnowledgeGraph {
                     (node_map.get(&edge.source), node_map.get(&edge.target))
                 {
                     // Avoid self-loops
-                    if src_idx != tgt_idx {
+                    if src_idx != tgt_idx && seen_edges.insert((src_idx, tgt_idx, edge.kind)) {
                         graph.add_edge(
                             src_idx,
                             tgt_idx,
@@ -84,9 +86,7 @@ impl KnowledgeGraph {
 
     /// Get a node by its ID.
     pub fn get_node(&self, id: &str) -> Option<&GraphNode> {
-        self.node_map
-            .get(id)
-            .map(|&idx| &self.graph[idx])
+        self.node_map.get(id).map(|&idx| &self.graph[idx])
     }
 
     /// Get node count.
@@ -108,5 +108,52 @@ impl KnowledgeGraph {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_relationships_are_added_once() {
+        let node = |id: &str| ExtractedNode {
+            id: id.into(),
+            label: id.into(),
+            kind: NodeKind::File,
+            source_file: id.into(),
+            line: 1,
+        };
+        let edge = ExtractedEdge {
+            source: "a".into(),
+            target: "b".into(),
+            kind: EdgeKind::Imports,
+            confidence: Confidence::Extracted,
+            source_file: "a".into(),
+            line: 1,
+            weight: 1.0,
+        };
+        let mut other_kind = edge.clone();
+        other_kind.kind = EdgeKind::Calls;
+        let mut reverse = edge.clone();
+        reverse.source = "b".into();
+        reverse.target = "a".into();
+        let mut loop_edge = edge.clone();
+        loop_edge.target = "a".into();
+        let mut dangling = edge.clone();
+        dangling.target = "missing".into();
+        let extractions = [
+            Extraction {
+                nodes: vec![node("a"), node("b")],
+                edges: vec![edge.clone()],
+            },
+            Extraction {
+                nodes: vec![],
+                edges: vec![edge, other_kind, reverse, loop_edge, dangling],
+            },
+        ];
+        let graph = KnowledgeGraph::from_extractions(&extractions);
+        assert_eq!(graph.node_count(), 2);
+        assert_eq!(graph.edge_count(), 3);
     }
 }
